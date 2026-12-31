@@ -1,0 +1,7 @@
+[Unit]
+Description=Re-arm 696 MHz GPU OPP 3 minutes after it was enabled
+
+[Timer]
+OnActiveSec=3min
+AccuracySec=1s
+Unit=gpu696-rearm.service

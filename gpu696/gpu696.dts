@@ -1,0 +1,9 @@
+/dts-v1/;
+/plugin/;
+
+&{/opp-table-gpu} {
+	opp-696000000 {
+		opp-hz = /bits/ 64 <696000000>;
+		opp-microvolt = <900000 900000 920000>;
+	};
+};

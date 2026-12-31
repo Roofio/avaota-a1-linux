@@ -1,0 +1,10 @@
+[Unit]
+Description=Start 696 MHz GPU enable after boot
+ConditionPathExists=/etc/gpu696.arm
+
+[Timer]
+OnBootSec=45s
+Unit=gpu696.service
+
+[Install]
+WantedBy=timers.target

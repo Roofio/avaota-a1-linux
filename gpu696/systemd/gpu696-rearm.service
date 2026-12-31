@@ -1,0 +1,6 @@
+[Unit]
+Description=Re-arm 696 MHz GPU OPP for the next boot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gpu696-rearm

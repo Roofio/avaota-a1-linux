@@ -1,0 +1,13 @@
+#!/bin/bash
+set -u
+D=/sys/class/devfreq/1800000.gpu
+systemctl is-enabled --quiet gpu696.timer || { echo "gpu696.timer disabled, not re-arming"; exit 0; }
+[ -e /sys/module/gpu696 ] || { echo "gpu696 not loaded"; exit 1; }
+grep -q 696000000 $D/available_frequencies || { echo "696 OPP missing"; exit 1; }
+n=$(dmesg | grep -cE 'panfrost 1800000.gpu: (gpu sched timeout|js fault|Unhandled|gpu soft reset|AS_ACTIVE|.*fault)')
+[ "$n" -eq 0 ] || { echo "$n GPU errors, not re-arming"; exit 1; }
+t=$(cat /sys/class/thermal/thermal_zone2/temp)
+[ "$t" -lt 85000 ] || { echo "GPU too hot ($t), not re-arming"; exit 1; }
+touch /etc/gpu696.arm
+sync
+echo "re-armed for next boot"

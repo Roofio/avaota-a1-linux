@@ -1,0 +1,31 @@
+#!/bin/bash
+# Enable the 696 MHz GPU OPP for this boot only. Never unloads gpu696.
+set -u
+ARM=/etc/gpu696.arm
+KO=/usr/local/lib/gpu696/gpu696.ko
+P=/sys/bus/platform/drivers/panfrost
+D=/sys/class/devfreq/1800000.gpu
+
+[ -e "$ARM" ] || { echo "not armed"; exit 0; }
+rm -f "$ARM"
+sync
+echo "disarmed"
+
+for i in $(seq 1 30); do [ -d "$D" ] && break; sleep 1; done
+[ -d "$D" ] || { echo "panfrost devfreq not present"; exit 1; }
+[ -e /sys/module/gpu696 ] && { echo "gpu696 already loaded"; exit 1; }
+[ "$(modinfo -F vermagic "$KO" | cut -d' ' -f1)" = "$(uname -r)" ] || { echo "kernel mismatch"; exit 1; }
+[ "$(cat $D/max_freq)" = 600000000 ] || { echo "unexpected OPP table"; exit 1; }
+
+sleep 5
+echo 1800000.gpu > $P/unbind || { echo "unbind failed"; exit 1; }
+if ! insmod "$KO" hold=1; then
+  echo "insmod failed"
+  echo 1800000.gpu > $P/bind
+  exit 1
+fi
+echo 1800000.gpu > $P/bind || { echo "bind failed"; exit 1; }
+for i in $(seq 1 10); do [ -d "$D" ] && break; sleep 1; done
+grep -q 696000000 $D/available_frequencies || { echo "696 OPP missing"; exit 1; }
+echo "696 MHz enabled: $(cat $D/available_frequencies)"
+systemctl start --no-block gpu696-rearm.timer

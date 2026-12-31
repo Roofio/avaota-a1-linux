@@ -1,0 +1,12 @@
+[Unit]
+Description=Enable 696 MHz GPU OPP (one-shot armed)
+ConditionPathExists=/etc/gpu696.arm
+Wants=network-online.target
+After=network-online.target ssh.service
+
+[Service]
+Type=oneshot
+# Grade check runs first. If it exits nonzero, the service is skipped and gpu696-enable never runs.
+ExecCondition=/usr/local/sbin/gpu696-gradecheck
+ExecStart=/usr/local/sbin/gpu696-enable
+TimeoutStartSec=90

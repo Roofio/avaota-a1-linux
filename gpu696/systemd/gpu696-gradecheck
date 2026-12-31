@@ -1,0 +1,117 @@
+#!/bin/bash
+# gpu696-gradecheck - decide whether this chip's factory GPU grade allows 696 MHz.
+# Used as ExecCondition= of gpu696.service, so it runs BEFORE gpu696 is loaded.
+# Exit 0  = approved for 696 MHz (gpu696.service continues).
+# Exit 1  = not approved, or anything could not be read (service is skipped, GPU stays at 600 MHz).
+# Read-only: it never writes to the efuse or to any file.
+#
+# Decode (same as tools/avaota-speedbin.sh, from Allwinner's vendor GPU driver):
+#   SID offset 0x48: code = bits [19:12] if nonzero, else bits [11:4]
+#   code 0x01 -> bin 1, 0x02 -> 2, 0x12 -> 21, 0x04 -> 3, 0x14 -> 31, 0x05 -> 4, 0x06 -> 5
+#   code 0x00 and market id (SID 0x00 low 16 bits) == 0x5200 -> bin 0
+#   anything else -> unknown
+# Approved GPU max at 920 mV: bins 1,2,3,5,21,31 -> 696 MHz; bin 4 -> 744 MHz; bin 0 -> 600 MHz.
+# 696 is allowed for bins 1, 2, 3, 4, 5, 21 and 31 (bin 4 is approved up to 744, so 696 is within spec).
+#
+# Testing only (never used by the service):
+#   gpu696-gradecheck --test-sid FILE [--test-uv MICROVOLTS]
+#   FILE is a binary copy of the efuse, e.g. dd if=/sys/bus/nvmem/devices/sunxi-sid0/nvmem of=FILE bs=4
+
+set -u
+SID=/sys/bus/nvmem/devices/sunxi-sid0/nvmem
+TESTUV=""
+TEST=0
+TAG=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --test-sid) [ $# -ge 2 ] || { echo "gpu696 grade check: --test-sid needs a file"; exit 1; }
+                SID=$2; TEST=1; shift 2 ;;
+    --test-uv)  [ $# -ge 2 ] || { echo "gpu696 grade check: --test-uv needs a value"; exit 1; }
+                TESTUV=$2; TEST=1; shift 2 ;;
+    *) echo "gpu696 grade check: unknown argument '$1'"; exit 1 ;;
+  esac
+done
+[ "$TEST" -eq 1 ] && TAG=" [TEST MODE, not the real efuse]"
+
+say() { echo "gpu696 grade check:$TAG $*"; }
+deny() { say "NOT approved: $*. 696 MHz stays off, GPU max stays 600 MHz."; exit 1; }
+
+# Read one 4-byte little-endian word at byte offset $2 from file $1. Prints decimal.
+read_word() {
+  local f=$1 off=$2 b
+  [ -r "$f" ] || return 1
+  b=$(dd if="$f" bs=4 skip=$(( off / 4 )) count=1 2>/dev/null | od -An -tu1)
+  set -- $b
+  [ $# -eq 4 ] || return 1
+  echo $(( $1 + $2 * 256 + $3 * 65536 + $4 * 16777216 ))
+}
+
+# ---- efuse ----
+if [ "$TEST" -eq 0 ]; then
+  found=""
+  for d in /sys/bus/nvmem/devices/*sid*; do [ -e "$d/nvmem" ] && found="$d/nvmem" && break; done
+  [ -n "$found" ] || deny "no SID efuse found under /sys/bus/nvmem/devices"
+  SID=$found
+fi
+
+DVFS=$(read_word "$SID" 72) || deny "could not read the grade word (SID offset 0x48) from $SID"
+MARKET_W=$(read_word "$SID" 0) || deny "could not read the market id (SID offset 0x00) from $SID"
+MARKET=$(( MARKET_W & 0xffff ))
+
+repl=$(( (DVFS >> 12) & 0xff ))
+orig=$(( (DVFS >> 4) & 0xff ))
+if [ "$repl" -ne 0 ]; then code=$repl; else code=$orig; fi
+
+bin=""
+if [ "$code" -eq 0 ]; then
+  [ "$MARKET" -eq $(( 0x5200 )) ] && bin=0
+else
+  case "$code" in
+    1)  bin=1 ;;
+    2)  bin=2 ;;
+    18) bin=21 ;;
+    4)  bin=3 ;;
+    20) bin=31 ;;
+    5)  bin=4 ;;
+    6)  bin=5 ;;
+  esac
+fi
+info=$(printf 'SID 0x48=0x%08x code=0x%02x market=0x%04x' "$DVFS" "$code" "$MARKET")
+
+# ---- GPU voltage ----
+uv=""
+if [ -n "$TESTUV" ]; then
+  uv=$TESTUV
+else
+  for r in /sys/class/regulator/regulator.*; do
+    [ -r "$r/name" ] || continue
+    if [ "$(cat "$r/name" 2>/dev/null)" = "vdd-gpu-sys" ]; then
+      uv=$(cat "$r/microvolts" 2>/dev/null)
+      break
+    fi
+  done
+fi
+case "$uv" in
+  ''|*[!0-9]*) deny "$info, GPU bin ${bin:-unknown}, but the GPU voltage (vdd-gpu-sys) could not be read" ;;
+esac
+mv=$(( uv / 1000 ))
+
+[ -n "$bin" ] || deny "$info, GPU grade code unknown, GPU voltage ${mv} mV"
+
+case "$bin" in
+  1|2|3|5|21|31) approved=696 ;;
+  4)             approved=744 ;;
+  0)             approved=600 ;;
+  *)             approved=0 ;;
+esac
+
+if [ "$approved" -lt 696 ]; then
+  deny "$info, GPU bin $bin, approved max ${approved} MHz at 920 mV, GPU voltage ${mv} mV"
+fi
+if [ "$mv" -lt 920 ]; then
+  deny "$info, GPU bin $bin is approved for ${approved} MHz, but GPU voltage is only ${mv} mV (needs 920 mV)"
+fi
+
+say "PASS: $info, GPU bin $bin, approved max ${approved} MHz, GPU voltage ${mv} mV. 696 MHz allowed."
+exit 0
